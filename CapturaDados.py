@@ -1,30 +1,19 @@
+import math
 import cv2
 import numpy as np
-import math
 import pyzed.sl as sl
 
-# =======================
-# Parte genérica: captura
-# =======================
+
 class SensorCamera:
-    """
-    Classe genérica para qualquer câmera com IMU.
-    Deve implementar o método get_frame_quat() -> (frame, quaternion)
-    """
 
     def get_frame_quat(self):
-        """
-        Retorna:
-            frame: numpy array da imagem
-            quat: lista [x, y, z, w] representando a orientação
-        """
-        raise NotImplementedError("Este método deve ser implementado na subclasse.")
+        raise NotImplementedError(
+            "Este método deve ser implementado na subclasse."
+        )
 
 
-# =======================
-# Implementação ZED como exemplo
-# =======================
 class ZEDCamera(SensorCamera):
+
     def __init__(self, resolution=sl.RESOLUTION.HD1200, fps=60):
         self.zed = sl.Camera()
         self.init_params = sl.InitParameters()
@@ -44,7 +33,7 @@ class ZEDCamera(SensorCamera):
     def get_frame_quat(self):
         if self.zed.grab(self.runtime) == sl.ERROR_CODE.SUCCESS:
             self.zed.retrieve_image(self.image, sl.VIEW.LEFT)
-            frame = self.image.get_data()  # BGRA
+            frame = self.image.get_data()
 
             self.zed.get_sensors_data(self.sensors, sl.TIME_REFERENCE.CURRENT)
             imu = self.sensors.get_imu_data()
@@ -58,44 +47,42 @@ class ZEDCamera(SensorCamera):
         self.zed.close()
 
 
-# =======================
-# Funções de utilidade
-# =======================
-def quat_to_yaw(quat):
-    """Converte quaternion [x, y, z, w] em yaw (graus)"""
+def quat_to_roll(quat):
+    """Converte quaternion [x, y, z, w] em roll (graus ao redor do eixo Z da câmera)
+
+    Para ZED (RIGHT_HANDED_Y_UP), o eixo óptico/visão é o eixo Z.
+    """
     x, y, z, w = quat
-    siny_cosp = 2 * (w * z + x * y)
-    cosy_cosp = 1 - 2 * (y * y + z * z)
-    return math.degrees(math.atan2(siny_cosp, cosy_cosp))
+
+    sinr_cosp = 2 * (w * z + x * y)
+    cosr_cosp = 1 - 2 * (y * y + z * z)
+    roll_rad = math.atan2(sinr_cosp, cosr_cosp)
+
+    return math.degrees(roll_rad)
 
 
-def estabiliza_frame(frame, yaw):
-    """Aplica rotação inversa e mantém bordas pretas."""
+def estabiliza_frame(frame, roll_deg):
+    """Aplica rotação inversa (-roll) para manter a linha do horizonte nivelada."""
     h, w = frame.shape[:2]
 
-    # Converte BGRA para BGR se necessário
     if frame.shape[2] == 4:
         frame_bgr = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
     else:
         frame_bgr = frame
 
-    # Roda a imagem e deixa bordas pretas
-    M = cv2.getRotationMatrix2D((w/2, h/2), yaw, 1.0)
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), -roll_deg, 1.0)
     stabilized = cv2.warpAffine(
         frame_bgr,
         M,
         (w, h),
         flags=cv2.INTER_LINEAR,
         borderMode=cv2.BORDER_CONSTANT,
-        borderValue=(0, 0, 0)
+        borderValue=(0, 0, 0),
     )
 
     return stabilized, frame_bgr
 
 
-# =======================
-# Main loop
-# =======================
 def main():
     cam = ZEDCamera(resolution=sl.RESOLUTION.HD1080, fps=30)
 
@@ -105,17 +92,19 @@ def main():
             if frame is None:
                 continue
 
-            yaw = quat_to_yaw(quat)
-            stabilized, original = estabiliza_frame(frame, yaw)
+            roll = quat_to_roll(quat)
+            stabilized, original = estabiliza_frame(frame, roll)
 
-            scale = 0.5  # 50% do tamanho original
+            scale = 0.5
             original_small = cv2.resize(original, (0, 0), fx=scale, fy=scale)
-            stabilized_small = cv2.resize(stabilized, (0, 0), fx=scale, fy=scale)
+            stabilized_small = cv2.resize(
+                stabilized, (0, 0), fx=scale, fy=scale
+            )
 
             cv2.imshow("Original", original_small)
-            cv2.imshow("Estabilizado", stabilized_small)
+            cv2.imshow("Estabilizado (Horizonte)", stabilized_small)
 
-            if cv2.waitKey(1) == 27:  # ESC para sair
+            if cv2.waitKey(1) == 27:
                 break
 
     except KeyboardInterrupt:
